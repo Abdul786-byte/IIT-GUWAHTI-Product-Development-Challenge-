@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Campus Security Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #f1f1f1; }
+        ::-webkit-scrollbar-thumb { background: #888; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #555; }
+        .profile-list-height { height: calc(100vh - 200px); }
+        .timeline-height { height: calc(100vh - 420px); } /* Adjusted height for new sections */
+    </style>
+</head>
+<body class="bg-gray-100 text-gray-800">
+
+    <div class="flex h-screen">
+        <!-- Left Panel: Profile List -->
+        <div class="w-1/3 bg-white border-r border-gray-200 flex flex-col p-6">
+            <h1 class="text-3xl font-bold text-gray-900 mb-2">Campus Monitor</h1>
+            <p class="text-gray-500 mb-6">Select a person to view their activity timeline.</p>
+            <div class="relative mb-4">
+                <span class="absolute inset-y-0 left-0 flex items-center pl-3"><i class="fas fa-search text-gray-400"></i></span>
+                <input type="text" id="searchBar" class="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Search by name or ID...">
+            </div>
+            <div id="globalAlertContainer"></div>
+            <div id="profileList" class="overflow-y-auto profile-list-height pr-2">
+                <div class="text-center p-8"><i class="fas fa-spinner fa-spin text-3xl text-blue-500"></i><p class="mt-2 text-gray-500">Loading profiles...</p></div>
+            </div>
+        </div>
+
+        <!-- Right Panel: Detailed View -->
+        <div class="w-2/3 flex flex-col p-6">
+            <div id="detailsPanel" class="bg-white rounded-xl shadow-md p-8 w-full h-full flex flex-col justify-center items-center text-center">
+                <i class="fas fa-user-friends text-6xl text-gray-300 mb-4"></i>
+                <h2 class="text-2xl font-semibold text-gray-500">No Profile Selected</h2>
+                <p class="text-gray-400">Please select a person from the list to see their details.</p>
+            </div>
+        </div>
+    </div>
+    
+    <!-- Inactivity Modal -->
+    <div id="inactiveModal" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center z-50">
+        <div class="bg-white rounded-lg shadow-xl p-6 w-1/3">
+            <h2 class="text-xl font-bold mb-4">Inactive Personnel</h2>
+            <ul id="inactiveList" class="list-disc pl-5 max-h-64 overflow-y-auto"></ul>
+            <button onclick="closeModal()" class="mt-6 bg-blue-500 text-white px-4 py-2 rounded-lg">Close</button>
+        </div>
+    </div>
+
+    <script>
+        const API_BASE_URL = 'http://localhost:3000';
+        let allProfiles = [];
+        let allActivities = [];
+
+        document.addEventListener('DOMContentLoaded', async () => {
+            try {
+                const [profilesRes, activitiesRes] = await Promise.all([
+                    fetch(`${API_BASE_URL}/api/profiles`),
+                    fetch(`${API_BASE_URL}/api/all-activities`)
+                ]);
+                if (!profilesRes.ok || !activitiesRes.ok) throw new Error('Failed to fetch data from the server.');
+                allProfiles = await profilesRes.json();
+                allActivities = await activitiesRes.json();
+                allActivities.sort((a, b) => new Date(b.event_timestamp.replace(' ', 'T') + 'Z') - new Date(a.event_timestamp.replace(' ', 'T') + 'Z'));
+                displayProfileList(allProfiles);
+                setupSearch();
+                checkForGlobalInactivity();
+            } catch (error) {
+                console.error('Initialization Error:', error);
+                document.getElementById('profileList').innerHTML = `<div class="text-red-500 p-4 bg-red-100 rounded-lg">Error connecting to the server. Please ensure the server is running.</div>`;
+            }
+        });
+
+        function displayProfileList(profilesToDisplay) {
+            const profileList = document.getElementById('profileList');
+            profileList.innerHTML = profilesToDisplay.length === 0 ? `<p class="text-gray-500 text-center p-4">No profiles found.</p>` : '';
+            profilesToDisplay.forEach(person => {
+                const initials = person.name.split(' ').map(n => n[0]).join('');
+                const profilePhotoUrl = `Data files/face_images/${person.face_id}.jpg`;
+                const personDiv = document.createElement('div');
+                personDiv.className = 'flex items-center p-3 mb-2 rounded-lg cursor-pointer hover:bg-blue-50';
+                personDiv.onclick = () => displayPersonDetails(person.entity_id);
+                personDiv.innerHTML = `<img src="${profilePhotoUrl}" alt="${person.name}" class="w-10 h-10 rounded-full mr-4"><div><p class="font-semibold text-gray-800">${person.name}</p><p class="text-sm text-gray-500">${person.role.charAt(0).toUpperCase() + person.role.slice(1)} - ${person.entity_id}</p></div>`;
+                profileList.appendChild(personDiv);
+            });
+        }
+
+        async function displayPersonDetails(entityId) {
+            const detailsPanel = document.getElementById('detailsPanel');
+            detailsPanel.innerHTML = `<div class="text-center p-8"><i class="fas fa-spinner fa-spin text-3xl text-blue-500"></i></div>`;
+
+            const person = allProfiles.find(p => p.entity_id === entityId);
+            if (!person) return;
+            
+            const res = await fetch(`${API_BASE_URL}/api/activity/${entityId}`);
+            const data = await res.json();
+
+            const initials = person.name.split(' ').map(n => n[0]).join('');
+            const profilePhotoUrl = `Data files/face_images/${person.face_id}.jpg`;
+            
+            // Individual Alert Logic
+            let alertHTML = '';
+            if (data.last_seen) {
+                const lastSeenDate = new Date(data.last_seen.replace(' ', 'T') + 'Z');
+                const twelveHoursAgo = new Date(new Date().getTime() - 12 * 60 * 60 * 1000);
+                if (lastSeenDate < twelveHoursAgo) {
+                    alertHTML = `<div class="bg-red-100 border-l-4 border-red-500 text-red-700 p-4 rounded-lg mb-4 text-sm" role="alert"><p class="font-bold">Inactivity Alert</p><p>This person was last seen on ${lastSeenDate.toLocaleString()}.</p></div>`;
+                }
+            }
+            
+            detailsPanel.innerHTML = `
+                <div class="flex flex-col w-full h-full">
+                    <!-- Person Header -->
+                    <div class="flex items-center pb-6 border-b border-gray-200"> 
+                        <div class = "profile_photo" style=" width: 80px;
+       height: 80px; border-radius: 50%; background-image: url('${profilePhotoUrl}'); background-size: cover; background-position: center; background-repeat: no-repeat;"></div>
+                        <div>
+                            <h2 class="text-3xl font-bold text-left">${person.name}</h2>
+                            <p class="text-lg text-gray-500 text-left">${person.role.charAt(0).toUpperCase() + person.role.slice(1)} | ${person.department} | ${person.entity_id}</p>
+                        </div>
+                    </div>
+                    <!-- New Alert and Prediction Section -->
+                    <div class="mt-6 mb-4">
+                        ${alertHTML}
+                        <div class="bg-blue-50 border-l-4 border-blue-500 text-blue-700 p-4 rounded-lg text-sm">
+                            <p class="font-bold">Location Prediction</p>
+                            <p>Based on recent activity, this person is most likely to be at: <span class="font-semibold">${data.predicted_location}</span></p>
+                        </div>
+                    </div>
+                    <!-- Timeline -->
+                    <h3 class="text-xl font-semibold mb-4 text-left">Activity Timeline</h3>
+                    <div class="overflow-y-auto timeline-height pr-2">
+                        ${generateTimelineHTML(data.activities)}
+                    </div>
+                </div>`;
+        }
+        
+        function generateTimelineHTML(activities) {
+            if (!activities || activities.length === 0) return '<p class="text-gray-500 text-center p-4">No activity recorded.</p>';
+            return activities.map(activity => {
+                const { icon, color } = getIconForActivity(activity.event_type);
+                const activityTime = new Date(activity.event_timestamp.replace(' ', 'T') + 'Z');
+                return `<div class="flex items-start mb-4"><div class="flex flex-col items-center mr-4"><div class="flex items-center justify-center w-10 h-10 rounded-full ${color}"><i class="fas ${icon} text-white"></i></div><div class="w-px h-full bg-gray-200 mt-2"></div></div><div class="w-full"><p class="font-semibold">${activity.event_type}</p><p class="text-sm text-gray-600">${activity.event_description}</p><p class="text-xs text-gray-400">${activityTime.toLocaleString()}</p></div></div>`;
+            }).join('');
+        }
+
+        function getIconForActivity(eventType) {
+            if (eventType.includes('Swipe')) return { icon: 'fa-id-card', color: 'bg-blue-500' };
+            if (eventType.includes('Wi-Fi')) return { icon: 'fa-wifi', color: 'bg-green-500' };
+            if (eventType.includes('Library')) return { icon: 'fa-book', color: 'bg-yellow-500' };
+            if (eventType.includes('Booking')) return { icon: 'fa-calendar-check', color: 'bg-purple-500' };
+            if (eventType.includes('CCTV')) return { icon: 'fa-video', color: 'bg-red-500' };
+            if (eventType.includes('Note')) return { icon: 'fa-sticky-note', color: 'bg-gray-500' };
+            return { icon: 'fa-question-circle', color: 'bg-gray-400' };
+        }
+
+        function setupSearch() {
+            document.getElementById('searchBar').addEventListener('input', (e) => {
+                const searchTerm = e.target.value.toLowerCase();
+                const filteredProfiles = allProfiles.filter(p => p.name.toLowerCase().includes(searchTerm) || p.entity_id.toLowerCase().includes(searchTerm));
+                displayProfileList(filteredProfiles);
+            });
+        }
+        
+        function checkForGlobalInactivity() {
+            const twelveHoursAgo = new Date(new Date().getTime() - 12 * 60 * 60 * 1000);
+            const lastActivities = new Map();
+            allActivities.forEach(act => {
+                if (!lastActivities.has(act.entity_id)) lastActivities.set(act.entity_id, new Date(act.event_timestamp.replace(' ', 'T') + 'Z'));
+            });
+            const inactivePeople = allProfiles.filter(p => !lastActivities.has(p.entity_id) || lastActivities.get(p.entity_id) < twelveHoursAgo);
+            if (inactivePeople.length > 0) {
+                document.getElementById('globalAlertContainer').innerHTML = `<div class="bg-yellow-100 border-l-4 border-yellow-500 text-yellow-700 p-4 rounded-lg mb-4 text-sm"><p class="font-bold">Inactivity Alert</p><p>${inactivePeople.length} people have not been seen in the last 12 hours. <span class="font-semibold underline cursor-pointer" onclick='showInactiveList(${JSON.stringify(inactivePeople.map(p => p.name))})'>Click to view.</span></p></div>`;
+            }
+        }
+        
+        function showInactiveList(inactiveNames) {
+            const modal = document.getElementById('inactiveModal');
+            document.getElementById('inactiveList').innerHTML = inactiveNames.map(name => `<li>${name}</li>`).join('');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeModal() {
+            document.getElementById('inactiveModal').classList.add('hidden');
+        }
+    </script>
+</body>
+</html>
+
